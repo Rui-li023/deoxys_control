@@ -1,23 +1,41 @@
 PC:
   NAME: "rosie"
-  IP: 172.16.0.1
+  # Command PUB ports (5555/5557) are bound on the real PC client.
+  IP: 10.6.8.56
 
 NUC:
   NAME: "charmander"
-  IP: 172.16.0.3
+  IP: 10.6.8.63
   PUB_PORT: 5556
   SUB_PORT: 5555
   GRIPPER_PUB_PORT: 5558
   GRIPPER_SUB_PORT: 5557
 
 ROBOT:
-  IP: 172.16.0.2
+  IP: 172.16.1.2
+
+ROBOTIQ:
+  # DAK2KW9Z = Robotiq RS-485; ttyUSB0 (FT6Z5R18) is a different FTDI adapter.
+  SERIAL_PORT: "/dev/serial/by-id/usb-FTDI_USB_TO_RS-485_DAK2KW9Z-if00-port0"
+  BAUD_RATE: 115200
+  SLAVE_ADDRESS: 9
+
+GRIPPER:
+  PUB_RATE: 40
+  OPEN_POSITION: 0      # 0 = fully open (85mm)
+  CLOSE_POSITION: 255   # 255 = fully closed (0mm)
+  SPEED: 128            # 0-255, 255 = max speed
+  FORCE: 20             # 0-255, 128 = medium force
+  NUM_PRESETS: 5        # Number of discrete open/close levels (min 2)
 
 CONTROL:
   STATE_PUBLISHER_RATE: 100
-  POLICY_RATE: 20
+  POLICY_RATE: 10
   TRAJ_RATE: 500
   ZMQ_NOBLOCK: true
+  # After this many empty polls while a controller is active, drop to idle
+  # (keep publishing state on 5556). 0 = never idle-drop. Do NOT kill process.
+  NO_MSG_TERMINATION_STEPS: 20
 
 ARM_LOGGER:
   CONSOLE:

@@ -56,7 +56,7 @@ if (BUILD_FRANKA)
   add_proto_cc_library(shared_protobuf
     NAMESPACE ${PROTO_NAMESPACE}
     PROTO_FILES ${FRANKA_PROTO_FILES}
-    PROTO_LIB protobuf)
+    PROTO_LIB protobuf::libprotobuf)
   set(BUILD_TESTS OFF CACHE BOOL "Turn off libfranka tests")
   set(BUILD_EXAMPLES OFF CACHE BOOL "Turn off libfranka examples")
   find_package(Eigen3 REQUIRED)
@@ -102,6 +102,17 @@ if (BUILD_FRANKA)
   add_executable(gripper-interface franka-interface/src/gripper_control_node.cpp)
   target_link_libraries(gripper-interface deoxys::shared_protobuf ${FRANKA_LIBS} deoxys::shared_utils)
 
+  # Binary gripper interface for Robotiq 2F-85 (Modbus RTU)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(MODBUS REQUIRED libmodbus)
+  add_executable(binary-gripper-interface franka-interface/src/binary_gripper_control_node.cpp)
+  target_link_libraries(binary-gripper-interface deoxys::shared_protobuf deoxys::shared_utils ${MODBUS_LIBRARIES})
+  target_include_directories(binary-gripper-interface PRIVATE ${MODBUS_INCLUDE_DIRS})
+
+  # Dual arm mirror control
+  add_executable(dual-arm-mirror franka-interface/src/dual_arm_mirror_control.cpp)
+  target_link_libraries(dual-arm-mirror deoxys::shared_protobuf ${FRANKA_LIBS} deoxys::shared_utils)
+
   # ---------------------- The followings are example scripts ------------------------
 
   # Echo Robot State Example
@@ -128,6 +139,7 @@ if (BUILD_FRANKA)
   install(TARGETS
     franka-interface
     gripper-interface
+    dual-arm-mirror
     zmq-client
     robot-state-pub
     yaml-example

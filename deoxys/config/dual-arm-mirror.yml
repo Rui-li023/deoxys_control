@@ -1,0 +1,53 @@
+# Dual Arm Mirror Control Configuration
+# This config is used for mirroring one robot arm's movements to another
+
+# Leader robot (the arm you manually move)
+LEADER_ROBOT:
+  IP: "172.16.1.2"  # Replace with your leader robot IP
+  
+# Follower robot (the arm that mirrors the leader)
+FOLLOWER_ROBOT:
+  IP: "172.16.0.2"  # Replace with your follower robot IP
+
+# Control parameters
+CONTROL:
+  UPDATE_RATE: 1000  # Hz - how often to read leader and update follower
+                    # Recommended: 50-100 Hz
+                    # Higher rate = more responsive but more CPU usage
+  
+  SMOOTH_FACTOR: 0.85  # 0.0 to 1.0 - higher values = smoother but slower response
+                        # 0.0 = instant following (NOT SAFE - will cause velocity errors)
+                        # 0.5 = moderate smoothing (may still be too fast)
+                        # 0.85 = conservative, safe (RECOMMENDED for initial testing)
+                        # 0.95 = very smooth but slow response
+                        # 
+                        # Note: The program also has built-in per-cycle position limits
+                        # (~0.5 rad/s max velocity) to prevent velocity discontinuity errors
+  
+  # Leader arm Cartesian impedance control settings
+  # The leader arm acts like a spring-damper system in Cartesian space
+  # Lower stiffness = easier to push/move by hand
+  # Higher stiffness = stronger pull back to equilibrium position
+  
+  LEADER_TRANSLATIONAL_STIFFNESS: 150.0  # N/m - stiffness for position control
+                                          # Recommended range: 50-300
+                                          # 150 = moderate (good for manual guidance)
+                                          # Lower (50-100) = very compliant, easy to move
+                                          # Higher (200-300) = stiffer, harder to move
+  
+  LEADER_ROTATIONAL_STIFFNESS: 10.0  # Nm/rad - stiffness for orientation control
+                                      # Recommended range: 5-20
+                                      # 10 = moderate (good for manual guidance)
+                                      # Lower values make rotation easier
+
+# Logging configuration (optional)
+ARM_LOGGER:
+  CONSOLE:
+    LOGGER_NAME: "dual_arm_console"
+    LEVEL: "info"  # debug, info, warn, error
+    USE: true
+  FILE:
+    LOGGER_NAME: "dual_arm_file"
+    LEVEL: "info"
+    USE: false
+

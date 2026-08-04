@@ -12,7 +12,7 @@
 #define DEOXYS_FRANKA_INTERFACE_INCLUDE_UTILS_SHARED_MEMORY_H_
 
 struct SharedMemory {
-  std::atomic_bool running{true};      // controlling control callback
+  std::atomic_bool running{false};     // controlling control callback
   std::atomic_bool termination{false}; // controlling main loop
   double time = 0.0;
 

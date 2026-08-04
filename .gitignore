@@ -17,3 +17,6 @@ deoxys/logs
 __pycache__
 data_collection_example
 *_pb2.py
+
+# Local Cursor / CodeGraph tooling
+deoxys/.cursor/

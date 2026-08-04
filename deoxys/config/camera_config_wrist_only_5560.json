@@ -1,0 +1,10 @@
+[
+  {
+    "name": "observation.image.left_wrist_view",
+    "device": "CP02653000MR",
+    "width": 640,
+    "height": 480,
+    "fps": 30,
+    "cam_type": "orbbec"
+  }
+]

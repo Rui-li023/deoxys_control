@@ -104,6 +104,7 @@ JointImpedanceController::Step(const franka::RobotState &robot_state,
   std::array<double, 7> coriolis_array = model_->coriolis(robot_state);
   Eigen::Map<const Eigen::Matrix<double, 7, 1>> coriolis(coriolis_array.data());
 
+
   // Current joint velocity
   Eigen::Map<const Eigen::Matrix<double, 7, 1>> dq(robot_state.dq.data());
 
@@ -125,8 +126,18 @@ JointImpedanceController::Step(const franka::RobotState &robot_state,
   current_q = this->state_estimator_ptr_->GetCurrentJointPos();
   current_dq = this->state_estimator_ptr_->GetCurrentJointVel();
   joint_pos_error << desired_q - current_q;
-
+  // std::cout << "joint_pos_error: " << joint_pos_error.transpose() << std::endl;
+  // Impedance control with gravity compensation
   tau_d << Kp.cwiseProduct(joint_pos_error) - Kd.cwiseProduct(current_dq);
+  
+  // Debug output
+  // std::cout << "q (joint pos):  " << q.transpose() << std::endl;
+  // std::cout << "dq (joint vel): " << dq.transpose() << std::endl;
+  // std::cout << "coriolis:       " << coriolis.transpose() << std::endl;
+  // std::cout << "gravity:        " << gravity.transpose() << std::endl;
+  // std::cout << "tau_d:          " << tau_d.transpose() << std::endl;
+  // std::cout << "----------------------------------------" << std::endl;
+  
   // joint_pos_error << desired_q_ - q;
   // tau_d << Kp.cwiseProduct(joint_pos_error) - Kd.cwiseProduct(dq);
 

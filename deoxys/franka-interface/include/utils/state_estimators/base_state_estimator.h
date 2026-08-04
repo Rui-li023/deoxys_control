@@ -47,6 +47,7 @@ public:
     raw_current_dq_ = dq;
     estimated_current_q_ = q;
     estimated_prev_q_ = q;
+    estimated_current_dq_ = dq;
     is_first_state_ = false;
   };
 

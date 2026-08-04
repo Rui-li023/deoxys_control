@@ -2,7 +2,7 @@ import logging
 import threading
 import time
 from multiprocessing import Process
-from typing import Tuple, Type, Union
+from typing import Optional, Tuple, Type, Union
 
 import numpy as np
 import zmq
@@ -102,6 +102,17 @@ class FrankaInterface:
         self._gripper_publisher = self._context.socket(zmq.PUB)
         self._gripper_subscriber = self._context.socket(zmq.SUB)
 
+        for sock in (
+            self._publisher,
+            self._gripper_publisher,
+            self._subscriber,
+            self._gripper_subscriber,
+        ):
+            sock.setsockopt(zmq.LINGER, 0)
+
+        self._subscriber.setsockopt(zmq.CONFLATE, 1)
+        self._gripper_subscriber.setsockopt(zmq.CONFLATE, 1)
+
         # publisher
         self._publisher.bind(f"tcp://*:{self._pub_port}")
         self._gripper_publisher.bind(f"tcp://*:{self._gripper_pub_port}")
@@ -112,6 +123,9 @@ class FrankaInterface:
 
         self._gripper_subscriber.setsockopt_string(zmq.SUBSCRIBE, "")
         self._gripper_subscriber.connect(f"tcp://{self._ip}:{self._gripper_sub_port}")
+
+        # ZMQ pub/sub slow-joiner: give NUC publishers time to be reachable.
+        time.sleep(0.2)
 
         self._state_buffer = []
         self._state_buffer_idx = 0
@@ -161,24 +175,21 @@ class FrankaInterface:
         self.automatic_gripper_reset = automatic_gripper_reset
 
     def get_state(self, no_block: bool = False):
-        """_summary_
-
-        Args:
-            no_block (bool, optional): Decide if zmq receives messages synchronously or asynchronously. Defaults to False.
-        """
-        if no_block:
-            recv_kwargs = {"flags": zmq.NOBLOCK}
-        else:
-            recv_kwargs = {}
+        """Receive arm state messages from NUC into the internal buffer."""
+        recv_kwargs = {"flags": zmq.NOBLOCK} if no_block else {}
         while True:
             try:
                 franka_robot_state = franka_robot_state_pb2.FrankaRobotStateMessage()
-                # message = self._subscriber.recv(flags=zmq.NOBLOCK)
                 message = self._subscriber.recv(**recv_kwargs)
                 franka_robot_state.ParseFromString(message)
                 self._state_buffer.append(franka_robot_state)
-            except:
-                pass
+            except zmq.Again:
+                if no_block:
+                    return
+                time.sleep(0.001)
+            except Exception as exc:
+                logger.debug("Failed to parse arm state message: %s", exc)
+                time.sleep(0.001)
 
     def get_gripper_state(self):
         while True:
@@ -189,8 +200,90 @@ class FrankaInterface:
                 message = self._gripper_subscriber.recv()
                 franka_gripper_state.ParseFromString(message)
                 self._gripper_state_buffer.append(franka_gripper_state)
-            except:
-                pass
+            except Exception as exc:
+                logger.debug("Failed to parse gripper state message: %s", exc)
+                time.sleep(0.001)
+
+    def send_connection_probe(self, num_messages: int = 20, interval_s: float = 0.05):
+        """Send NO_CONTROL heartbeats so NUC stays alive and state keeps flowing."""
+        dummy_msg = franka_controller_pb2.FrankaDummyControllerMessage()
+        control_msg = franka_controller_pb2.FrankaControlMessage()
+        control_msg.controller_type = (
+            franka_controller_pb2.FrankaControlMessage.ControllerType.NO_CONTROL
+        )
+        control_msg.control_msg.Pack(dummy_msg)
+        control_msg.timeout = 0.2
+        control_msg.termination = False
+        msg_str = control_msg.SerializeToString()
+
+        for _ in range(num_messages):
+            self._publisher.send(msg_str)
+            time.sleep(interval_s)
+
+    def wait_for_states(
+        self,
+        timeout: float = 5.0,
+        require_gripper: bool = True,
+        send_probe: bool = True,
+    ) -> bool:
+        """Block until arm (and optionally gripper) state arrives from NUC."""
+        deadline = time.time() + timeout
+        if send_probe:
+            self.send_connection_probe()
+
+        while time.time() < deadline:
+            arm_ready = self.state_buffer_size > 0
+            gripper_ready = (
+                not require_gripper or self.gripper_state_buffer_size > 0
+            )
+            if arm_ready and gripper_ready:
+                return True
+            if send_probe and (time.time() + 0.5) < deadline:
+                self.send_connection_probe(num_messages=1, interval_s=0.0)
+            time.sleep(0.05)
+        return False
+
+    @classmethod
+    def check_connection(
+        cls,
+        general_cfg_file: str = "config/local-host.yml",
+        timeout: float = 5.0,
+        has_gripper: bool = True,
+    ) -> Tuple[bool, str]:
+        """Verify Deoxys ZMQ state streams from NUC to PC."""
+        robot_interface = cls(
+            general_cfg_file=general_cfg_file,
+            has_gripper=has_gripper,
+            automatic_gripper_reset=False,
+        )
+        try:
+            ok = robot_interface.wait_for_states(
+                timeout=timeout,
+                require_gripper=has_gripper,
+                send_probe=True,
+            )
+            if not ok:
+                details = (
+                    f"arm_state={robot_interface.state_buffer_size}, "
+                    f"gripper_state={robot_interface.gripper_state_buffer_size}, "
+                    f"nuc={robot_interface.ip}:{robot_interface.sub_port}/"
+                    f"{robot_interface.gripper_sub_port}"
+                )
+                return False, f"Deoxys state stream not ready within {timeout}s ({details})"
+
+            arm_q = robot_interface.last_q
+            if arm_q is None or np.max(np.abs(arm_q)) < 1e-6:
+                return False, "Arm state received but joint configuration looks invalid (all zeros)"
+
+            if has_gripper and robot_interface.last_gripper_q is None:
+                return False, "Gripper state buffer is still empty"
+
+            return True, (
+                f"Deoxys connection OK: arm q={np.round(arm_q, 3)}, "
+                f"gripper width={robot_interface.last_gripper_q}"
+            )
+        finally:
+            robot_interface.close()
 
     def preprocess(self):
 

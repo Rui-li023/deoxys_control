@@ -1,6 +1,7 @@
 // Copyright 2022 Yifeng Zhu
 
 #include <atomic>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <sstream>
@@ -8,6 +9,7 @@
 #include <thread>
 
 #include <franka/exception.h>
+#include <franka/logging/robot_state_log.hpp>
 #include <franka/model.h>
 #include <franka/rate_limiting.h>
 #include <franka/robot.h>
@@ -212,6 +214,14 @@ int main(int argc, char **argv) {
   } else {
     zmq_noblock = true;
   }
+  // Steps without a control message before dropping out of an active
+  // controller. 0 = never drop (idle forever / rely on explicit termination).
+  // Default 20 matches upstream (~2s at POLICY_RATE=10).
+  int no_msg_termination_steps = 20;
+  if (config["CONTROL"]["NO_MSG_TERMINATION_STEPS"]) {
+    no_msg_termination_steps =
+        config["CONTROL"]["NO_MSG_TERMINATION_STEPS"].as<int>();
+  }
   const int state_pub_rate = loaded_state_pub_rate;
   const int policy_rate = loaded_policy_rate;
   const int traj_rate = loaded_traj_rate;
@@ -317,6 +327,8 @@ int main(int argc, char **argv) {
     TrajInterpolatorType traj_interpolator_type =
         TrajInterpolatorType::NO_INTERPOLATION;
     StateEstimatorType state_estimator_type = StateEstimatorType::NO_ESTIMATOR;
+    std::mutex control_state_mutex;
+    std::string last_control_message;
 
     // control message subscription thread
     std::thread control_msg_sub([&]() {
@@ -328,14 +340,23 @@ int main(int argc, char **argv) {
         std::string msg;
         msg = zmq_sub.recv(zmq_noblock);
         if (msg.length() == 0) {
-          global_handler->no_msg_counter += int(global_handler->start);
-          global_handler->logger->debug("Counter {0}",
-                                        global_handler->no_msg_counter);
-          if (global_handler->no_msg_counter >= 20) {
-            global_handler->running = false;
-            global_handler->termination = true;
-            global_handler->logger->debug(
-                "No valid messages received in 20 steps");
+          // Only enforce control timeout while actively running a controller.
+          // Heartbeat / NO_CONTROL probes set start=true but running=false;
+          // treating those as a timeout would stop state publishing after ~2s.
+          if (global_handler->running && no_msg_termination_steps > 0) {
+            global_handler->no_msg_counter++;
+            global_handler->logger->debug("Counter {0}",
+                                          global_handler->no_msg_counter);
+            if (global_handler->no_msg_counter >= no_msg_termination_steps) {
+              // Stop the active controller but keep the main loop + ZMQ state
+              // publisher (5556) alive so PC can reconnect without restarting NUC.
+              global_handler->running = false;
+              global_handler->no_msg_counter = 0;
+              global_handler->logger->warn(
+                  "No valid control messages in {0} steps; controller idle, "
+                  "state stream continues",
+                  no_msg_termination_steps);
+            }
           }
           continue;
         }
@@ -347,41 +368,48 @@ int main(int argc, char **argv) {
           if (control_msg.termination()) {
             global_handler->running = false;
             global_handler->termination = true;
+            continue;
           }
+          // Reprocessing an identical command only contends with the 1 kHz
+          // callback. It does not change a controller goal, but a missed JPOS
+          // sample can create a motion-generator velocity discontinuity.
+          if (msg == last_control_message) {
+            continue;
+          }
+          last_control_message = msg;
+
           // Determine controller message type
-          if (control_command.mutex.try_lock()) {
-            if (!GetControllerType(control_msg,
-                                   control_command.controller_type)) {
-              global_handler->logger->warn("No controller type is specified");
-            };
-            if (!GetTrajInterpolatorType(
-                    control_msg, control_command.traj_interpolator_type)) {
-              global_handler->logger->debug(
-                  "No traj interpolator is specified");
-            };
-            if (!GetStateEstimatorType(control_msg,
-                                       control_command.state_estimator_type)) {
-              global_handler->logger->debug("No state estimator is specified");
-            }
-            if (control_msg.traj_interpolator_time_fraction() > 0.10) {
-              global_handler->traj_interpolator_time_fraction =
-                  control_msg.traj_interpolator_time_fraction();
-            } else {
-              // if the time fraction is set to less than 1/10, then we consider
-              // it to be too dangerous
-              global_handler->traj_interpolator_time_fraction = 0.1;
-            }
-            control_command.timeout = control_msg.timeout();
-            control_command.control_msg = control_msg;
-            control_command.mutex.unlock();
+          std::lock_guard<std::mutex> state_lock(control_state_mutex);
+          std::lock_guard<std::mutex> command_lock(control_command.mutex);
+          if (!GetControllerType(control_msg,
+                                 control_command.controller_type)) {
+            global_handler->logger->warn("No controller type is specified");
+          };
+          if (!GetTrajInterpolatorType(
+                  control_msg, control_command.traj_interpolator_type)) {
+            global_handler->logger->debug(
+                "No traj interpolator is specified");
+          };
+          if (!GetStateEstimatorType(control_msg,
+                                     control_command.state_estimator_type)) {
+            global_handler->logger->debug("No state estimator is specified");
           }
+          if (control_msg.traj_interpolator_time_fraction() > 0.10) {
+            global_handler->traj_interpolator_time_fraction =
+                control_msg.traj_interpolator_time_fraction();
+          } else {
+            // if the time fraction is set to less than 1/10, then we consider
+            // it to be too dangerous
+            global_handler->traj_interpolator_time_fraction = 0.1;
+          }
+          control_command.timeout = control_msg.timeout();
+          control_command.control_msg = control_msg;
 
           if (control_command.controller_type == ControllerType::OSC_POSE &&
               controller_type == ControllerType::NO_CONTROL) {
             global_handler->controller_ptr =
                 std::make_shared<controller::OSCImpedanceController>(model);
             global_handler->logger->info("Initialize OSC Pose");
-            global_handler->running = true;
           } else if (control_command.controller_type ==
                          ControllerType::OSC_POSITION &&
                      controller_type == ControllerType::NO_CONTROL) {
@@ -389,35 +417,30 @@ int main(int argc, char **argv) {
                 std::make_shared<controller::OSCPositionImpedanceController>(
                     model);
             global_handler->logger->info("Initialize OSC Position");
-            global_handler->running = true;
           } else if (control_command.controller_type ==
                          ControllerType::OSC_YAW &&
                      controller_type == ControllerType::NO_CONTROL) {
             global_handler->controller_ptr =
                 std::make_shared<controller::OSCYawImpedanceController>(model);
             global_handler->logger->info("Initialize OSC Yaw");
-            global_handler->running = true;
           } else if (control_command.controller_type ==
                          ControllerType::JOINT_POSITION &&
                      controller_type == ControllerType::NO_CONTROL) {
             global_handler->controller_ptr =
                 std::make_shared<controller::JointPositionController>(model);
             global_handler->logger->info("Initialize Joint Position");
-            global_handler->running = true;
           } else if (control_command.controller_type ==
                          ControllerType::JOINT_IMPEDANCE &&
                      controller_type == ControllerType::NO_CONTROL) {
             global_handler->controller_ptr =
                 std::make_shared<controller::JointImpedanceController>(model);
             global_handler->logger->info("Initialize Joint Impedance");
-            global_handler->running = true;
           } else if (control_command.controller_type ==
                          ControllerType::CARTESIAN_VELOCITY &&
                      controller_type == ControllerType::NO_CONTROL) {
             global_handler->controller_ptr =
                 std::make_shared<controller::CartesianVelocityController>(model);
             global_handler->logger->info("Initialize Cartesian Velocity");
-            global_handler->running = true;            
           } else if (control_command.controller_type ==
                          ControllerType::NO_CONTROL ||
                      controller_type == ControllerType::NO_CONTROL) {
@@ -526,6 +549,7 @@ int main(int argc, char **argv) {
           default:
             break;
           }
+          global_handler->running = true;
         } else {
           global_handler->no_msg_counter++;
           global_handler->logger->info("Counter {0}",
@@ -534,10 +558,19 @@ int main(int argc, char **argv) {
       }
     });
 
+    auto stop_background_threads = [&]() {
+      global_handler->running = false;
+      global_handler->termination = true;
+      if (control_msg_sub.joinable()) {
+        control_msg_sub.join();
+      }
+      state_publisher->StopPublishing();
+    };
+
     // Main loop
     global_handler->logger->info("Deoxys starting");
-    while (!global_handler->termination) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    try {
+      while (!global_handler->termination) {
       // If controller_type changes, exit robot control loop and reinitialize.
       FrankaControlMessage control_msg;
 
@@ -545,6 +578,15 @@ int main(int argc, char **argv) {
         controller_type = control_command.controller_type;
         control_msg = control_command.control_msg;
         control_command.mutex.unlock();
+      }
+
+      if (!global_handler->running) {
+        // Keep publishing fresh robot state while idle (no active controller).
+        init_state = robot.readOnce();
+        state_publisher->UpdateNewState(init_state, &model);
+        std::this_thread::sleep_for(std::chrono::milliseconds(
+            static_cast<int>(1. / state_pub_rate * 1000)));
+        continue;
       }
 
       if (global_handler->running) {
@@ -560,19 +602,23 @@ int main(int argc, char **argv) {
           robot.control(
               control_callbacks::CreateTorqueFromCartesianSpaceCallback(
                   global_handler, state_publisher, model, current_state_info,
-                  goal_state_info, policy_rate, traj_rate));
+                  goal_state_info, policy_rate, traj_rate,
+                  control_state_mutex));
         } else if (controller_type == ControllerType::JOINT_IMPEDANCE) {
           // Joint Impedance control callback
           global_handler->logger->info("Joint impedance callback");
           robot.control(control_callbacks::CreateTorqueFromJointSpaceCallback(
               global_handler, state_publisher, model, current_state_info,
-              goal_state_info, policy_rate, traj_rate));
+              goal_state_info, policy_rate, traj_rate,
+              control_state_mutex));
         } else if (controller_type == ControllerType::JOINT_POSITION) {
           // Joint Position control callback
           global_handler->logger->info("Joint position callback");
           robot.control(control_callbacks::CreateJointPositionCallback(
               global_handler, state_publisher, model, current_state_info,
-              goal_state_info, policy_rate, traj_rate));
+              goal_state_info, policy_rate, traj_rate,
+              control_state_mutex),
+              franka::ControllerMode::kJointImpedance, true);
         } else if (controller_type == ControllerType::CARTESIAN_VELOCITY) {
           // Cartesian Velocity control callback
           global_handler->logger->info("Cartesian velocity callback");
@@ -581,11 +627,34 @@ int main(int argc, char **argv) {
               goal_state_info, policy_rate, traj_rate));
         }
       }
-      global_handler->time = 0.0;
+      {
+        std::lock_guard<std::mutex> state_lock(control_state_mutex);
+        global_handler->time = 0.0;
+      }
+      }
+    } catch (...) {
+      stop_background_threads();
+      throw;
     }
-    state_publisher->StopPublishing();
-
-    control_msg_sub.join();
+    stop_background_threads();
+  } catch (franka::ControlException const &e) {
+    auto logger = log_utils::get_logger(
+        config["ARM_LOGGER"]["CONSOLE"]["LOGGER_NAME"].as<std::string>());
+    logger->error(e.what());
+    if (!e.log.empty()) {
+      constexpr char kControlLogPath[] =
+          "/tmp/deoxys-franka-control-exception.csv";
+      std::ofstream control_log(kControlLogPath, std::ios::trunc);
+      control_log << franka::logToCSV(e.log);
+      if (control_log.good()) {
+        logger->error("Wrote {0} pre-fault control records to {1}",
+                      e.log.size(), kControlLogPath);
+      } else {
+        logger->error("Failed to write pre-fault control log to {0}",
+                      kControlLogPath);
+      }
+    }
+    return -1;
   } catch (franka::Exception const &e) {
     auto logger = log_utils::get_logger(
         config["ARM_LOGGER"]["CONSOLE"]["LOGGER_NAME"].as<std::string>());

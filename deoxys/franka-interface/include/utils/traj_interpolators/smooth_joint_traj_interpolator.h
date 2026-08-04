@@ -53,15 +53,17 @@ public:
                     const Eigen::Matrix<double, 7, 1> &q_goal,
                     const int &policy_rate, const int &rate,
                     const double &traj_interpolator_time_fraction) {
-    bool goal_changed = false;
-    for (size_t i = 0; i < 7; i++) {
-      if (std::abs(q_goal[i] - prev_q_goal_[i]) > kDeltaQMotionFinished) {
-        goal_changed = true;
-        break;
+    bool goal_changed = !start_;
+    if (!goal_changed) {
+      for (size_t i = 0; i < 7; i++) {
+        if (std::abs(q_goal[i] - prev_q_goal_[i]) > kDeltaQMotionFinished) {
+          goal_changed = true;
+          break;
+        }
       }
     }
 
-    if (goal_changed || !start_) {
+    if (goal_changed) {
       q_start_ = q_start;
       q_goal_ = q_goal;
       delta_q_ = q_goal_ - q_start_;

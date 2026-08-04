@@ -1,0 +1,17 @@
+{
+  "CP2R553000YK": {
+    "camera_width": 640,
+    "camera_height": 480,
+    "fps": 15,
+    "auto_white_balance": true,
+    "white_balance_temp": 4500,
+    "auto_exposure": true,
+    "exposure": 8000,
+    "gain": 16,
+    "enable_depth": true,
+    "depth_width": 640,
+    "depth_height": 480,
+    "color_format": "MJPG",
+    "align_depth_to_color": true
+  }
+}

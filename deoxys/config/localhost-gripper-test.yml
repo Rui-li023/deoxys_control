@@ -1,0 +1,36 @@
+PC:
+  NAME: "rosie"
+  IP: localhost
+
+NUC:
+  IP: localhost
+  NAME: "alice"
+  PUB_PORT: 5556
+  SUB_PORT: 5555
+  GRIPPER_PUB_PORT: 5558
+  GRIPPER_SUB_PORT: 5557
+
+ROBOT:
+  IP: 172.16.1.2
+
+ROBOTIQ:
+  SERIAL_PORT: "/dev/serial/by-id/usb-FTDI_USB_TO_RS-485_DAK2KW9Z-if00-port0"
+  BAUD_RATE: 115200
+  SLAVE_ADDRESS: 9
+
+GRIPPER:
+  PUB_RATE: 40
+  OPEN_POSITION: 0
+  CLOSE_POSITION: 255
+  SPEED: 128
+  FORCE: 20
+
+GRIPPER_LOGGER:
+  CONSOLE:
+    LOGGER_NAME: "gripper_logger"
+    LEVEL: "info"
+    USE: true
+  FILE:
+    LOGGER_NAME: "logs/deoxys_control_gripper_program.log"
+    LEVEL: "debug"
+    USE: true

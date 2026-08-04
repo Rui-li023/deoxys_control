@@ -1,6 +1,7 @@
 // Copyright 2022 Yifeng Zhu
 
 #include <chrono>
+#include <mutex>
 #include <franka/model.h>
 #include <franka/robot.h>
 
@@ -20,13 +21,21 @@ CreateJointPositionCallback(
     const std::shared_ptr<robot_utils::StatePublisher> state_publisher,
     const franka::Model &model, std::shared_ptr<StateInfo> &current_state_info,
     std::shared_ptr<StateInfo> &goal_state_info, const int &policy_rate,
-    const int &traj_rate) {
-  return [&global_handler, &state_publisher, &model, &current_state_info,
-          &goal_state_info, &policy_rate,
-          &traj_rate](const franka::RobotState &robot_state,
+    const int &traj_rate, std::mutex &control_state_mutex) {
+  return [global_handler, state_publisher, &model, current_state_info,
+          goal_state_info, policy_rate, traj_rate,
+          &control_state_mutex](const franka::RobotState &robot_state,
                       franka::Duration period) -> franka::JointPositions {
     std::chrono::high_resolution_clock::time_point t1 =
         std::chrono::high_resolution_clock::now();
+
+    state_publisher->UpdateNewState(robot_state, &model);
+    std::unique_lock<std::mutex> state_lock(control_state_mutex,
+                                            std::try_to_lock);
+    if (!state_lock.owns_lock()) {
+      return franka::JointPositions(robot_state.q_d);
+    }
+
     current_state_info->joint_positions =
         Eigen::VectorXd::Map(robot_state.q_d.data(), 7);
     Eigen::Affine3d current_T_EE_in_base_frame(
@@ -37,27 +46,14 @@ CreateJointPositionCallback(
         Eigen::Quaterniond(current_T_EE_in_base_frame.linear());
 
     if (!global_handler->running) {
-      std::array<double, 7> finished_joint_positions;
-      Eigen::VectorXd::Map(&finished_joint_positions[0], 7) =
-          current_state_info->joint_positions;
-
-      franka::JointPositions target_joint_positions(finished_joint_positions);
-      return franka::MotionFinished(target_joint_positions);
+      return franka::MotionFinished(franka::JointPositions(robot_state.q_d));
     }
 
-    if (global_handler->time == 0.0) {
-      global_handler->traj_interpolator_ptr->Reset(
-          global_handler->time, current_state_info->joint_positions,
-          goal_state_info->joint_positions, policy_rate, traj_rate,
-          global_handler->traj_interpolator_time_fraction);
-    }
     global_handler->time += period.toSec();
     Eigen::Matrix<double, 7, 1> desired_q;
 
     global_handler->traj_interpolator_ptr->GetNextStep(global_handler->time,
                                                        desired_q);
-
-    state_publisher->UpdateNewState(robot_state, &model);
 
     std::array<double, 7> joint_positions;
     joint_positions =
