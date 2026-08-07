@@ -112,6 +112,28 @@ int main(int argc, char **argv) {
             gripper_cmd.mutex.unlock();
           }
         }
+        // Everything below must be gated on an actual message. It was not:
+        // `executing = true` ran every 1 ms whether or not recv() returned
+        // anything, so the main loop re-issued the LAST command forever. The
+        // author's own `new_control_msg` flag names the missing condition and
+        // was set but never read.
+        //
+        // Cost of the bug: gripper-interface sat at 98.6% CPU while idle
+        // (nice 19, so it also lost every scheduling fight it entered), and it
+        // kept the gripper's TCP command channel permanently busy re-issuing a
+        // move nobody asked for.
+        //
+        // It is NOT the cause of the ~640 ms dead time between a command and
+        // the fingers moving: that was re-measured after this fix and is
+        // unchanged at 620-660 ms, flat across 5/18/32/50 mm moves. The dead
+        // time lives downstream, in libfranka/the Hand's firmware, and no
+        // change on this side will move it.
+        if (!new_control_msg) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          continue;
+        }
+        new_control_msg = false;
+
         auto gripper_control = control_msg.control_msg();
         FrankaGripperStopMessage stop_msg;
         if (gripper_control.UnpackTo(&stop_msg)) {
@@ -133,7 +155,12 @@ int main(int argc, char **argv) {
     bool has_grasped = false;
     // Main loop
     while (running) {
-      if (executing) {
+      if (!executing) {
+        // Was a bare spin: with nothing to execute this loop burned a core.
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+        continue;
+      }
+      {
         FrankaGripperStopMessage homing_msg;
         FrankaGripperMoveMessage move_msg;
         FrankaGripperGraspMessage grasp_msg;
@@ -144,6 +171,8 @@ int main(int argc, char **argv) {
           last_control_msg = gripper_cmd.control_msg;
           gripper_cmd.mutex.unlock();
         } else {
+          // Retry next tick rather than spinning on a held mutex.
+          std::this_thread::sleep_for(std::chrono::microseconds(200));
           continue;
         }
 
@@ -156,6 +185,9 @@ int main(int argc, char **argv) {
           has_grasped = false;
         } else if (gripper_control.UnpackTo(&grasp_msg)) {
           if (has_grasped) {
+            // Leaving `executing` set here spun forever: nothing else clears
+            // it, so the loop re-entered this branch every iteration.
+            executing = false;
             continue;
           }
           double epsilon_inner, epsilon_outer;
