@@ -59,6 +59,11 @@ int main(int argc, char **argv) {
 
     std::atomic_bool running{true};
     std::atomic_bool executing{false};
+    // 命令槽只有一个：执行期间到达的消息会覆盖它，但执行完毕时 executing 被
+    // 无条件清零，于是那些更新的目标留在槽里没人执行 —— 要等操作员再动一下，
+    // 或等上层 1.6 秒的重发兜底。松手停住时最后一段行程因此最坏迟 2.2 秒。
+    // 用一个单调序号记录"槽被写过几次"，执行完毕时对比即可知道是否还有新目标。
+    std::atomic<uint64_t> cmd_seq{0};
 
     robot_utils::FrankaGripperStateUtils gripper_state_utils;
     struct {
@@ -142,6 +147,7 @@ int main(int argc, char **argv) {
           if (gripper_cmd.mutex.try_lock()) {
             gripper_cmd.control_msg = control_msg;
             gripper_cmd.mutex.unlock();
+            cmd_seq.fetch_add(1);
           }
         }
         // Everything below must be gated on an actual message. It was not:
@@ -203,8 +209,10 @@ int main(int argc, char **argv) {
         FrankaGripperStopMessage stop_msg;
 
         FrankaGripperControlMessage last_control_msg;
+        uint64_t seq_at_read = 0;
         if (gripper_cmd.mutex.try_lock()) {
           last_control_msg = gripper_cmd.control_msg;
+          seq_at_read = cmd_seq.load();
           gripper_cmd.mutex.unlock();
         } else {
           // Retry next tick rather than spinning on a held mutex.
@@ -254,7 +262,9 @@ int main(int argc, char **argv) {
         } else {
           gripper_logger->warn("Unpack failed");
         }
-        executing = false;
+        // 只有在执行期间没有更新目标到达时才真正歇下来。
+        // 否则立刻带着槽里最新的目标再跑一轮，省掉上层那 1.6 秒兜底。
+        executing = (cmd_seq.load() != seq_at_read);
       }
     }
     gripper_sub_thread.join();
