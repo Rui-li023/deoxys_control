@@ -79,11 +79,40 @@ int main(int argc, char **argv) {
     // Initialize gripper subscribing / publishing thread,
     std::thread gripper_pub_thread([&]() {
       franka::GripperState current_gripper_state;
+      // readOnce() is a libfranka network call. An exception escaping a
+      // std::thread body has no handler and calls std::terminate outright --
+      // the node aborted with SIGABRT and the only trace was a bare
+      // "terminate called after throwing an instance of
+      // 'franka::NetworkException'". The process-level try/catch at the bottom
+      // of main() never saw it, because it is on the main thread.
+      //
+      // A single dropped UDP datagram must not end the session, so transient
+      // failures are retried; a persistent one stops the loop cleanly and lets
+      // main() shut down through its normal path instead of aborting.
+      int consecutive_failures = 0;
+      constexpr int kMaxConsecutiveFailures = 20;
       while (running) {
+        try {
         if (gripper_state.mutex.try_lock()) {
           gripper_state.state = gripper.readOnce();
           current_gripper_state = gripper_state.state;
           gripper_state.mutex.unlock();
+        }
+        consecutive_failures = 0;
+        } catch (const franka::Exception &e) {
+          gripper_state.mutex.unlock();
+          if (++consecutive_failures >= kMaxConsecutiveFailures) {
+            gripper_logger->error(
+                "gripper read failed {0} times in a row, stopping cleanly: {1}",
+                consecutive_failures, e.what());
+            running = false;
+            break;
+          }
+          gripper_logger->warn("transient gripper read error ({0}/{1}): {2}",
+                               consecutive_failures, kMaxConsecutiveFailures,
+                               e.what());
+          std::this_thread::sleep_for(std::chrono::milliseconds(20));
+          continue;
         }
 
         FrankaGripperStateMessage gripper_state_msg;
@@ -101,6 +130,9 @@ int main(int argc, char **argv) {
     // received the stop command
     std::thread gripper_sub_thread([&]() {
       bool new_control_msg = false;
+      // Same reasoning as the publisher thread: nothing above this catches an
+      // exception raised here, so without it the process aborts.
+      try {
       while (running) {
         std::string msg;
         msg = zmq_sub.recv(false);
@@ -147,6 +179,10 @@ int main(int argc, char **argv) {
           executing = true;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      } catch (const std::exception &e) {
+        gripper_logger->error("gripper command thread stopped: {0}", e.what());
+        running = false;
       }
     });
 
