@@ -35,12 +35,24 @@ private:
   double start_time_;
   bool start_;
   bool first_goal_;
-  bool speed_factor_;
+  // Scales dq_max_/ddq_max_ below. Was declared bool: bool(0.01) == true == 1,
+  // so all three *= lines were no-ops and JOINT_POSITION ran at the full
+  // 2.0/2.5 rad/s. Nothing else limits that path — the collector hands
+  // JOINT_POSITION the goal whole, bypassing its own ramp — so 2026-08-26 an
+  // automatic return-home left at 2.4 rad/s the instant recording stopped.
+  double speed_factor_;
 
 public:
   inline SmoothJointTrajInterpolator()
       : dt_(0.), max_time_(1.), start_time_(0.), start_(false),
-        first_goal_(true), speed_factor_(0.01) {
+        first_goal_(true),
+        // 0.5 -> dq_max 1.0/1.25 rad/s, ddq_max 0.5 rad/s^2. Not the 0.01 the
+        // original literal implies: that is 0.02 rad/s, ~100x slower than any
+        // caller expects and would time every reset out. Chosen against the
+        // collector's own budget, which sizes reset timeouts at 0.15 rad/s
+        // with a 1.5x margin (driver.py _wait_for_reset_pose), so 1.0 rad/s
+        // still finishes with room to spare.
+        speed_factor_(0.5) {
     dq_max_ *= speed_factor_;
     ddq_max_start_ *= speed_factor_;
     ddq_max_goal_ *= speed_factor_;
