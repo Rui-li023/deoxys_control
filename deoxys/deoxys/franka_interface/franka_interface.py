@@ -595,7 +595,16 @@ class FrankaInterface:
         if action < 0.0:  #  and self.last_gripper_action == 1):
             move_msg = franka_controller_pb2.FrankaGripperMoveMessage()
             move_msg.width = 0.08 * np.abs(action)
-            move_msg.speed = 0.1
+            # 0.1 leaves speed on the table. Measured on the Franka Hand
+            # 2026-08-27 by timing the blocking call over a 75 mm stroke and
+            # subtracting the 688 ms command dead time:
+            #   0.02 -> 20.6 mm/s   0.05 -> 51.8 mm/s   (tracks the request)
+            #   0.10 -> 82.8 mm/s   0.20 -> 106.3 mm/s  (saturating)
+            # so the hardware ceiling is ~106 mm/s and 0.1 only reaches 83.
+            # Asking for more than the Hand can do is clamped by the firmware,
+            # exactly as the closing path has always done (grasp speed 0.5).
+            # Worth 200 ms on every full-stroke open.
+            move_msg.speed = 0.2
             gripper_control_msg.control_msg.Pack(move_msg)
 
             logger.debug("Gripper opening")
